@@ -1,0 +1,8 @@
+Video Clips — All Rights Reserved
+
+You may download, install, and use Video Clips. You may not redistribute it, republish modified versions, or reuse its original code or assets in another project without permission, except where applicable law or the terms below allow it.
+
+Bundled FFmpeg (LGPL 2.1 or later) and OpenH264 (BSD) retain their own licenses. Nothing here restricts rights under those licenses, including modifying the work for your own use and reverse engineering to debug those modifications as provided by LGPL section 6.
+
+Corresponding source code and native build scripts:
+https://github.com/AdminDDM/video-clips/tree/daf9b4b0c97909a9f59c7538c0af5da22ae333d1/native
