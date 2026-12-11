@@ -1,0 +1,6 @@
+FFmpeg 8.1.4 is licensed under GNU LGPL 2.1 or later.
+Corresponding source and native rebuild scripts: https://github.com/AdminDDM/video-clips/tree/main/native
+Upstream source: https://ffmpeg.org/releases/ffmpeg-8.1.4.tar.xz
+
+OpenH264 2.6.0 is built from source and is licensed under BSD terms.
+Source: https://github.com/cisco/openh264/tree/v2.6.0

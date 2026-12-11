@@ -1,0 +1,8 @@
+{
+  "required": true,
+  "package": "io.github.rolano.videocircles.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "plugin": "io.github.rolano.videocircles.mixin.OptionalMixins",
+  "client": ["KeyboardMixin", "GuiCaptureMixin", "AudioLibraryMixin", "VoiceInputMixin", "VoiceOutputMixin"],
+  "injectors": {"defaultRequire": 1}
+}

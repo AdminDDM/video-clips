@@ -1,0 +1,8 @@
+/.gradle/
+/build/
+/run/
+/test-deps/
+
+/versions/*/.gradle/
+/versions/*/build/
+/versions/*/run/

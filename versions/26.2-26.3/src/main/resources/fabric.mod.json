@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "id": "video_circles",
+  "version": "1.0",
+  "name": "Video Clips",
+  "description": "Record and watch gameplay clips in Minecraft.",
+  "icon": "assets/video_circles/icon.png",
+  "authors": ["rolano"],
+  "environment": "client",
+  "contact": {"sources": "https://github.com/AdminDDM/video-clips"},
+  "entrypoints": {"client": ["io.github.rolano.videocircles.VideoCircles"]},
+  "mixins": ["video_circles.mixins.json"],
+  "depends": {"fabricloader": ">=0.20.1", "minecraft": ["26.2", "26.3"], "java": ">=25", "fabric-api": "*"},
+  "suggests": {"voicechat": "*"}
+}

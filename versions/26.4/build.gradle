@@ -1,0 +1,57 @@
+plugins {
+    id 'net.fabricmc.fabric-loom' version '1.17.21'
+}
+
+group = 'io.github.rolano'
+base { archivesName = 'video-clips' }
+version = '1.0'
+
+repositories {
+    maven { url = 'https://api.modrinth.com/maven' }
+}
+
+dependencies {
+    minecraft 'com.mojang:minecraft:26.4'
+    implementation 'net.fabricmc:fabric-loader:0.20.1'
+    implementation 'net.fabricmc.fabric-api:fabric-api:0.169.3+26.4'
+    compileOnly 'maven.modrinth:simple-voice-chat:fabric-2.6.27+26.4'
+}
+
+java {
+    toolchain.languageVersion = JavaLanguageVersion.of(25)
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.release = 25
+}
+
+jar { archiveClassifier = 'mc26.4' }
+
+def common = file('../..')
+def javaOverrides = file('src/main/java')
+def resourceOverrides = file('src/main/resources')
+def portJava = layout.buildDirectory.dir('port/java')
+def portResources = layout.buildDirectory.dir('port/resources')
+
+def stageJava = tasks.register('stagePortJava', Sync) {
+    into portJava
+    from(new File(common, 'src/main/java')) {
+        exclude { entry -> !entry.isDirectory() && new File(javaOverrides, entry.path).isFile() }
+        exclude 'io/github/rolano/videocircles/mixin/MinecraftMixin.java'
+    }
+    from javaOverrides
+}
+
+def stageResources = tasks.register('stagePortResources', Sync) {
+    into portResources
+    from(new File(common, 'src/main/resources')) {
+        exclude { entry -> !entry.isDirectory() && new File(resourceOverrides, entry.path).isFile() }
+    }
+    from resourceOverrides
+}
+
+sourceSets.main.java.setSrcDirs([portJava])
+sourceSets.main.resources.setSrcDirs([portResources])
+tasks.named('compileJava') { dependsOn stageJava }
+tasks.named('processResources') { dependsOn stageResources }

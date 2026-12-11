@@ -1,0 +1,228 @@
+package io.github.rolano.videocircles;
+
+import com.mojang.blaze3d.platform.InputConstants;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+import net.fabricmc.api.ClientModInitializer;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
+import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.client.KeyMapping;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.components.toasts.SystemToast;
+import net.minecraft.client.gui.screens.PauseScreen;
+import net.minecraft.network.chat.Component;
+import org.lwjgl.glfw.GLFW;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+public final class VideoCircles implements ClientModInitializer {
+    static final Logger LOG=LoggerFactory.getLogger("video_circles");
+    private static final Capture CAPTURE = new Capture();
+    private static final List<Recording> closing = new ArrayList<>();
+    private static final SystemToast.SystemToastId NOTICE = new SystemToast.SystemToastId();
+    private static KeyMapping record, menu, gallery;
+    static Settings settings;
+    private static volatile Recording active;
+
+    @Override public void onInitializeClient() {
+        settings = Settings.load();
+        String category = "key.categories.video_circles";
+        record = KeyBindingHelper.registerKeyBinding(new KeyMapping("key.video_circles.record", InputConstants.Type.KEYSYM,GLFW.GLFW_KEY_X,category));
+        menu = KeyBindingHelper.registerKeyBinding(new KeyMapping("key.video_circles.settings",InputConstants.Type.KEYSYM,GLFW.GLFW_KEY_F8,category));
+        gallery = KeyBindingHelper.registerKeyBinding(new KeyMapping("key.video_circles.gallery", InputConstants.Type.KEYSYM,GLFW.GLFW_KEY_UNKNOWN,category));
+        SavedVideos.register();
+        ClientTickEvents.END_CLIENT_TICK.register(this::tick);
+        ClientLifecycleEvents.CLIENT_STOPPING.register(mc -> {
+            CAPTURE.close();
+            stop();
+            for (Recording r : List.copyOf(closing)) r.await(12000);
+        });
+    }
+
+    private void tick(Minecraft mc) {
+        migrateControls(mc);
+        Recording current = active;
+        if (current != null && (mc.level == null || current.limitReached(System.nanoTime()))) stop();
+        while (record.consumeClick()) {
+            if (inGame(mc)) toggleRecording(mc);
+        }
+        while (menu.consumeClick()) {
+            if (mc.screen instanceof OptionsScreen options) options.onClose();
+            else if (inGame(mc)) mc.setScreen(new OptionsScreen(mc.screen));
+        }
+        while (gallery.consumeClick()) {
+            if (canOpenGallery(mc)) openGallery(mc);
+        }
+    }
+
+    private static boolean inGame(Minecraft mc) {
+        return mc.level!=null && mc.getOverlay()==null &&
+                (mc.screen==null || mc.screen instanceof PauseScreen pause && !pause.showsPauseMenu());
+    }
+
+    private static boolean canOpenGallery(Minecraft mc) {
+        return inGame(mc) || mc.screen instanceof OptionsScreen;
+    }
+
+    private static void openGallery(Minecraft mc) {
+        if (mc.screen instanceof OptionsScreen options) options.openGallery();
+        else mc.setScreen(new GalleryScreen(mc.screen));
+    }
+
+    private static void toggleRecording(Minecraft mc) {
+        if (active!=null) stop();
+        else start(mc);
+    }
+
+    public static boolean handleKey(Minecraft mc,int keyCode,int scanCode,int action) {
+        if (menu==null || action==GLFW.GLFW_RELEASE) return false;
+        if (menu.matches(keyCode,scanCode)) {
+            if (mc.screen instanceof OptionsScreen options) {
+                if (action==GLFW.GLFW_PRESS) options.onClose();
+                return true;
+            }
+            if (inGame(mc)) {
+                if (action==GLFW.GLFW_PRESS) mc.setScreen(new OptionsScreen(mc.screen));
+                return true;
+            }
+        }
+        if (!gallery.isUnbound() && gallery.matches(keyCode,scanCode) && canOpenGallery(mc)) {
+            if (action==GLFW.GLFW_PRESS) openGallery(mc);
+            return true;
+        }
+        if (record.matches(keyCode,scanCode) && inGame(mc)) {
+            if (action==GLFW.GLFW_PRESS) toggleRecording(mc);
+            return true;
+        }
+        return false;
+    }
+
+    static boolean menuMouse(int button) { return menu!=null && menu.matchesMouse(button); }
+
+    private static void migrateControls(Minecraft mc) {
+        if (settings.controlsVersion>=1) return;
+        try {
+            Path options=FabricLoader.getInstance().getGameDir().resolve("options.txt");
+            boolean changed=false;
+            if (Files.isRegularFile(options)) {
+                for (String line:Files.readAllLines(options)) {
+                    if (line.equals("key_key.video_circles.record:key.keyboard.f8")) {
+                        record.setKey(record.getDefaultKey());
+                        changed=true;
+                    } else if (line.equals("key_key.video_circles.settings:key.keyboard.f7")) {
+                        menu.setKey(menu.getDefaultKey());
+                        changed=true;
+                    } else if (line.startsWith("key_key.video_circles.folder:")) {
+                        changed=true;
+                    }
+                }
+            }
+            if (changed) {
+                KeyMapping.resetMapping();
+                mc.options.save();
+            }
+        } catch (Exception e) { LOG.warn("Could not migrate video controls",e); }
+        settings.controlsVersion=1;
+        settings.save();
+    }
+
+    static double previewAspect(Minecraft mc) {
+        Recording r=active;
+        if (r!=null) return r.size.aspect();
+        if (settings.shape!=Settings.Shape.FULL) return 1;
+        var target=mc.getMainRenderTarget();
+        return Settings.frameAspect(target.width,target.height);
+    }
+
+    private static void start(Minecraft mc) {
+        if (closing.size() >= 3) { note(mc,"busy"); return; }
+        if (!NativeEncoder.supported()) { note(mc,"unsupported"); return; }
+        if (!(mc.getMainRenderTarget().getColorTexture() instanceof com.mojang.blaze3d.opengl.GlTexture)) { note(mc,"opengl"); return; }
+        if (settings.game && !GameAudio.available()) note(mc,"audio_unavailable");
+        Recording[] pointer=new Recording[1];
+        var target=mc.getMainRenderTarget();
+        Recording r=new Recording(folder(),settings.copy(),settings.dimensions(target.width,target.height),
+                p->mc.execute(()->{
+                    closing.remove(pointer[0]);
+                    SavedVideos.notifySaved(mc,p);
+                }),err->mc.execute(()->{
+                    if(active==pointer[0]) active=null;
+                    closing.remove(pointer[0]);
+                    note(mc,err);
+                }));
+        pointer[0]=r;
+        active=r;
+        r.run();
+    }
+
+    private static void stop() {
+        Recording r=active;
+        if (r==null) return;
+        active=null;
+        closing.add(r);
+        r.stop(System.nanoTime());
+    }
+
+    public static void beforeGui(Minecraft mc) {
+        if (settings==null) return;
+        Recording r=active;
+        if (r==null && !(mc.screen instanceof PreviewScreen)) return;
+        if ((r==null?settings:r.settings).includeHud) return;
+        try { CAPTURE.beforeGui(mc); }
+        catch (RuntimeException e) {
+            LOG.error("Could not capture video frame",e);
+            if (r!=null) stop();
+        }
+    }
+
+    public static void onFrame(Minecraft mc) {
+        if (settings==null) return;
+        long now=System.nanoTime();
+        Recording r=active;
+        if (r!=null && r.limitReached(now)) { stop(); r=null; }
+        boolean editor=mc.screen instanceof PreviewScreen;
+        if (r==null && !editor) return;
+        try { CAPTURE.draw(mc,r,settings,now,editor); }
+        catch (RuntimeException e) {
+            LOG.error("Could not capture video frame",e);
+            if (r!=null) stop();
+        }
+    }
+
+    public static boolean listens(boolean self) {
+        Recording r=active;
+        return r!=null && (self ? r.settings.mic : r.settings.voice);
+    }
+
+    public static void voice(UUID channel, short[] samples, boolean self, int channels, double gain) {
+        Recording r=active;
+        if (r!=null && (self ? r.settings.mic : r.settings.voice)) r.audio(self ? Recording.MIC : channel,samples,channels,System.nanoTime(),gain);
+    }
+
+    public static void gameAudio(short[] samples,long time) {
+        Recording r=active;
+        if (r!=null && r.settings.game) r.audio(Recording.GAME,samples,2,time,1);
+    }
+
+    static Path folder() { return FabricLoader.getInstance().getGameDir().resolve("videos").toAbsolutePath(); }
+
+    static Path legacyFolder() { return FabricLoader.getInstance().getGameDir().resolve("video-circles").toAbsolutePath(); }
+
+    static void openFolder(Minecraft mc) {
+        try {
+            java.nio.file.Files.createDirectories(folder());
+            net.minecraft.Util.getPlatform().openPath(folder());
+        } catch (Exception e) { note(mc,"folder_error"); }
+    }
+
+    static net.minecraft.network.chat.MutableComponent tr(String id,Object... args) { return Component.translatable("video_circles."+id,args); }
+
+    static void note(Minecraft mc,String id,Object... args) {
+        SystemToast.addOrUpdate(mc.getToastManager(),NOTICE,tr("title"),tr(id,args));
+    }
+}
