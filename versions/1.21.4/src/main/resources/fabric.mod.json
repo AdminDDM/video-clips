@@ -1,7 +1,8 @@
 {
   "schemaVersion": 1,
   "id": "video_circles",
-  "version": "1.0",
+  "version": "1.2",
+  "license": "All Rights Reserved",
   "name": "Video Clips",
   "description": "Record and watch gameplay clips in Minecraft.",
   "icon": "assets/video_circles/icon.png",

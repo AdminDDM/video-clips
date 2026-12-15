@@ -1,16 +1,42 @@
 package io.github.rolano.videocircles;
 
-import java.nio.ByteBuffer;
+import java.util.ArrayDeque;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import net.minecraft.client.Minecraft;
 import org.lwjgl.system.MemoryStack;
-import org.lwjgl.system.MemoryUtil;
-import static org.lwjgl.opengl.GL30C.*;
+import static org.lwjgl.opengl.GL32C.*;
 
 final class Capture {
     private int source,cropped,texture,cropWidth,cropHeight;
     private int clean,cleanTexture,cleanWidth,cleanHeight;
     private boolean cleanReady;
-    private ByteBuffer pixels;
+    private final Readback[] slots={new Readback(),new Readback(),new Readback()};
+    private final ArrayDeque<Readback> pending=new ArrayDeque<>(slots.length);
+    private final ThreadPoolExecutor preparation=new ThreadPoolExecutor(1,1,1,TimeUnit.SECONDS,
+            new ArrayBlockingQueue<>(slots.length),task->{
+                var thread=new Thread(task,"Video Clips frame preparation");
+                thread.setDaemon(true);
+                return thread;
+            });
+    private Recording lastSource;
+    private int lastIndex=-1;
+
+    private static final class Readback {
+        int buffer,size,index;
+        long fence;
+        Recording recording;
+        byte[] rgba;
+        volatile boolean preparing;
+    }
+
+    Capture() { preparation.allowCoreThreadTimeOut(true); }
+
+    boolean hasPending() { return !pending.isEmpty(); }
+
+    void recordingStopped() { lastSource=null; }
+
 
     private record Area(int x,int y,int width,int height) {
         int right(){return x+width;}
@@ -67,6 +93,7 @@ final class Capture {
     }
 
     void draw(Minecraft mc, Recording active, Settings preview, long now, boolean editor) {
+        pollReadbacks();
         boolean hasClean=cleanReady;
         cleanReady=false;
         if (active == null && !editor) return;
@@ -76,7 +103,8 @@ final class Capture {
         int w = mc.getWindow().getWidth(), h = mc.getWindow().getHeight();
         if (Math.min(w,h)<32) return;
         int frame = active == null ? -1 : active.frameIndex(now);
-        boolean record = active != null && frame != active.lastCapture;
+        Readback slot = active != null && (active!=lastSource || frame>lastIndex)?freeSlot():null;
+        boolean record = slot!=null;
         boolean show = editor || preview.preview;
         if (!record && !show && active==null) return;
         Settings shape=active==null?preview:active.settings;
@@ -113,20 +141,7 @@ final class Capture {
                         glClearBufferfv(GL_COLOR,0,solid.put(0,0).put(1,0).put(2,0).put(3,1));
                     blit(from,destination);
                     glBindFramebuffer(GL_READ_FRAMEBUFFER,cropped);
-                    glBindBuffer(GL_PIXEL_PACK_BUFFER,0);
-                    glPixelStorei(GL_PACK_ALIGNMENT,1);
-                    int length=rw*rh*3;
-                    if (pixels==null || pixels.capacity()!=length) {
-                        if (pixels!=null) MemoryUtil.memFree(pixels);
-                        pixels=MemoryUtil.memAlloc(length);
-                    }
-                    pixels.clear();
-                    glReadPixels(0,0,rw,rh,GL_RGB,GL_UNSIGNED_BYTE,pixels);
-                    byte[] data=new byte[length];
-                    pixels.get(data);
-                    applyMask(active.settings,data);
-                    active.lastCapture=frame;
-                    active.frame(frame,data);
+                    enqueue(slot,active,frame,rw,rh);
                     glBindFramebuffer(GL_READ_FRAMEBUFFER,frameSource);
                 }
 
@@ -175,6 +190,91 @@ final class Capture {
         }
     }
 
+    private Readback freeSlot() {
+        for (Readback slot:slots) if (slot.fence==0 && !slot.preparing) return slot;
+        return null;
+    }
+
+    private void enqueue(Readback slot,Recording recording,int index,int width,int height) {
+        if (!recording.reserveCapture()) return;
+        try {
+            int length=Math.multiplyExact(Math.multiplyExact(width,height),4);
+            if (slot.buffer==0) slot.buffer=glGenBuffers();
+            glBindBuffer(GL_PIXEL_PACK_BUFFER,slot.buffer);
+            if (slot.size!=length) {
+                glBufferData(GL_PIXEL_PACK_BUFFER,length,GL_STREAM_READ);
+                slot.rgba=new byte[length];
+                slot.size=length;
+            }
+            glPixelStorei(GL_PACK_ALIGNMENT,1);
+            glReadPixels(0,0,width,height,GL_RGBA,GL_UNSIGNED_BYTE,0L);
+            slot.fence=glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE,0);
+            if(slot.fence==0) throw new IllegalStateException("Recording fence unavailable");
+            slot.recording=recording;
+            slot.index=index;
+            pending.addLast(slot);
+            lastSource=recording;
+            lastIndex=index;
+        } catch (RuntimeException e) {
+            recording.completeCapture(index,null);
+            throw e;
+        }
+    }
+
+    private void pollReadbacks() {
+        if (pending.isEmpty()) return;
+        int previous=glGetInteger(GL_PIXEL_PACK_BUFFER_BINDING);
+        try {
+            while (!pending.isEmpty()) {
+                Readback slot=pending.peekFirst();
+                int state=glClientWaitSync(slot.fence,0,0L);
+                if(state==GL_TIMEOUT_EXPIRED) return;
+                pending.removeFirst();
+                glDeleteSync(slot.fence);
+                slot.fence=0;
+                Recording recording=slot.recording;
+                int index=slot.index;
+                slot.recording=null;
+                boolean mapped=false;
+                if(state!=GL_WAIT_FAILED) {
+                    glBindBuffer(GL_PIXEL_PACK_BUFFER,slot.buffer);
+                    var view=glMapBufferRange(GL_PIXEL_PACK_BUFFER,0,slot.size,GL_MAP_READ_BIT);
+                    if (view!=null) {
+                        try { view.get(slot.rgba); }
+                        finally { mapped=glUnmapBuffer(GL_PIXEL_PACK_BUFFER); }
+                    }
+                }
+                if (!mapped) { recording.completeCapture(index,null); continue; }
+                slot.preparing=true;
+                try {
+                    preparation.execute(()->prepareReadback(slot,recording,index));
+                } catch (java.util.concurrent.RejectedExecutionException e) {
+                    recording.completeCapture(index,null);
+                    slot.preparing=false;
+                }
+            }
+        } finally { glBindBuffer(GL_PIXEL_PACK_BUFFER,previous); }
+    }
+
+    private static void prepareReadback(Readback slot,Recording recording,int index) {
+        byte[] data=null;
+        try {
+            data=recording.acquireFrameBuffer();
+            byte[] rgba=slot.rgba;
+            for (int i=0,j=0;i<rgba.length;i+=4,j+=3) {
+                data[j]=rgba[i];data[j+1]=rgba[i+1];data[j+2]=rgba[i+2];
+            }
+            applyMask(recording.settings,data);
+        } catch (RuntimeException e) {
+            recording.recycleFrameBuffer(data);
+            data=null;
+            VideoCircles.LOG.warn("Could not prepare recording frame",e);
+        } finally {
+            try { recording.completeCapture(index,data); }
+            finally { slot.preparing=false; }
+        }
+    }
+
     private static Area fit(Area from,int width,int height) {
         double scale=Math.min((double)width/from.width,(double)height/from.height);
         int w=Math.clamp((int)Math.round(from.width*scale),1,width);
@@ -207,10 +307,14 @@ final class Capture {
         if (clean!=0) glDeleteFramebuffers(clean);
         if (texture!=0) glDeleteTextures(texture);
         if (cleanTexture!=0) glDeleteTextures(cleanTexture);
-        if (pixels!=null) {
-            MemoryUtil.memFree(pixels);
-            pixels=null;
+        for (Readback slot:pending) {
+            glDeleteSync(slot.fence);
+            slot.recording.completeCapture(slot.index,null);
         }
+        pending.clear();
+        lastSource=null;
+        for (Readback slot:slots) if (slot.buffer!=0) glDeleteBuffers(slot.buffer);
+        preparation.shutdown();
     }
 
     static void applyMask(Settings settings, byte[] data) {

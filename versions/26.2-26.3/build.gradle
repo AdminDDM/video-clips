@@ -4,7 +4,7 @@ plugins {
 
 group = 'io.github.rolano'
 base { archivesName = 'video-clips' }
-version = '1.0'
+version = '1.2'
 
 repositories {
     maven { url = 'https://api.modrinth.com/maven' }
@@ -26,7 +26,7 @@ tasks.withType(JavaCompile).configureEach {
     options.release = 25
 }
 
-jar { archiveClassifier = 'mc26.2-26.3' }
+jar { archiveClassifier = 'mc26.2' }
 
 def common = file('../..')
 def javaOverrides = file('src/main/java')

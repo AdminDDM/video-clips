@@ -4,14 +4,18 @@ import com.mojang.blaze3d.opengl.GlTexture;
 import java.nio.ByteBuffer;
 import net.minecraft.client.Minecraft;
 import org.lwjgl.system.MemoryStack;
-import org.lwjgl.system.MemoryUtil;
-import static org.lwjgl.opengl.GL30C.*;
+import static org.lwjgl.opengl.GL32C.*;
 
 final class Capture {
     private int source,cropped,texture,cropWidth,cropHeight;
     private int clean,cleanTexture,cleanWidth,cleanHeight;
     private boolean cleanReady;
-    private ByteBuffer pixels;
+    private Recording scheduledOwner;
+    private int scheduledIndex=-1;
+    private final java.util.ArrayDeque<Read> pending = new java.util.ArrayDeque<>();
+    private final int[] buffers = new int[3], lengths = new int[3];
+    private record Read(Recording recording,int index,int slot,int length,long sync) {}
+
 
     private record Area(int x,int y,int width,int height) {
         int right(){return x+width;}
@@ -67,6 +71,8 @@ final class Capture {
     }
 
     void draw(Minecraft mc, Recording active, Settings preview, long now, boolean editor) {
+        pump();
+        if (scheduledOwner!=active) { scheduledOwner=active; scheduledIndex=-1; }
         boolean hasClean=cleanReady;
         cleanReady=false;
         if (active == null && !editor) return;
@@ -75,7 +81,7 @@ final class Capture {
         int w = mc.getWindow().getWidth(), h = mc.getWindow().getHeight();
         if (Math.min(w,h)<32) return;
         int frame = active == null ? -1 : active.frameIndex(now);
-        boolean record = active != null && frame != active.lastCapture;
+        boolean record = active != null && frame != scheduledIndex;
         boolean show = editor || preview.preview;
         if (!record && !show && active==null) return;
         Settings shape=active==null?preview:active.settings;
@@ -112,20 +118,8 @@ final class Capture {
                         glClearBufferfv(GL_COLOR,0,solid.put(0,0).put(1,0).put(2,0).put(3,1));
                     blit(from,destination);
                     glBindFramebuffer(GL_READ_FRAMEBUFFER,cropped);
-                    glBindBuffer(GL_PIXEL_PACK_BUFFER,0);
                     glPixelStorei(GL_PACK_ALIGNMENT,1);
-                    int length=rw*rh*3;
-                    if (pixels==null || pixels.capacity()!=length) {
-                        if (pixels!=null) MemoryUtil.memFree(pixels);
-                        pixels=MemoryUtil.memAlloc(length);
-                    }
-                    pixels.clear();
-                    glReadPixels(0,0,rw,rh,GL_RGB,GL_UNSIGNED_BYTE,pixels);
-                    byte[] data=new byte[length];
-                    pixels.get(data);
-                    applyMask(active.settings,data);
-                    active.lastCapture=frame;
-                    active.frame(frame,data);
+                    enqueue(active,frame,rw,rh);
                     glBindFramebuffer(GL_READ_FRAMEBUFFER,frameSource);
                 }
 
@@ -174,6 +168,82 @@ final class Capture {
         }
     }
 
+    private void enqueue(Recording recording,int frame,int rw,int rh) {
+        if(pending.size()==buffers.length || !recording.reserveCapture()) return;
+        int slot=0;
+        outer: for(;slot<buffers.length;slot++){
+            for(Read read:pending) if(read.slot==slot) continue outer;
+            break;
+        }
+        int length=rw*rh*3;
+        long sync=0;
+        boolean queued=false;
+        try {
+            if(buffers[slot]==0) buffers[slot]=glGenBuffers();
+            glBindBuffer(GL_PIXEL_PACK_BUFFER,buffers[slot]);
+            if(lengths[slot]!=length){
+                glBufferData(GL_PIXEL_PACK_BUFFER,length,GL_STREAM_READ);
+                lengths[slot]=length;
+            }
+            glReadPixels(0,0,rw,rh,GL_RGB,GL_UNSIGNED_BYTE,0L);
+            sync=glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE,0);
+            if(sync==0) throw new IllegalStateException("Recording fence unavailable");
+            pending.addLast(new Read(recording,frame,slot,length,sync));
+            queued=true;
+            scheduledIndex=frame;
+        } finally {
+            if(!queued) {
+                if(sync!=0) glDeleteSync(sync);
+                // The driver retains outstanding GL operations when the object is deleted.
+                if(buffers[slot]!=0) glDeleteBuffers(buffers[slot]);
+                buffers[slot]=lengths[slot]=0;
+                recording.completeCapture(-1,null);
+            }
+        }
+    }
+
+    void pump() {
+        if(pending.isEmpty()) return;
+        int saved=glGetInteger(GL_PIXEL_PACK_BUFFER_BINDING);
+        try {
+            while(!pending.isEmpty()){
+                Read read=pending.peekFirst();
+                int status=glClientWaitSync(read.sync,GL_SYNC_FLUSH_COMMANDS_BIT,0);
+                if(status==GL_TIMEOUT_EXPIRED) return;
+                pending.removeFirst();
+                glDeleteSync(read.sync);
+                byte[] copy=null;
+                boolean mapped=false, completed=false;
+                try {
+                    if(status==GL_WAIT_FAILED) {
+                        if(buffers[read.slot]!=0) glDeleteBuffers(buffers[read.slot]);
+                        buffers[read.slot]=lengths[read.slot]=0;
+                        continue;
+                    }
+                    glBindBuffer(GL_PIXEL_PACK_BUFFER,buffers[read.slot]);
+                    ByteBuffer data=glMapBufferRange(GL_PIXEL_PACK_BUFFER,0,read.length,GL_MAP_READ_BIT);
+                    if(data==null) continue;
+                    mapped=true;
+                    copy=read.recording.acquireFrameBuffer();
+                    data.get(copy);
+                    if(!glUnmapBuffer(GL_PIXEL_PACK_BUFFER)) {
+                        mapped=false;
+                        continue;
+                    }
+                    mapped=false;
+                    applyMask(read.recording.settings,copy);
+                    read.recording.completeCapture(read.index,copy);
+                    copy=null;
+                    completed=true;
+                } finally {
+                    if(mapped) glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
+                    if(copy!=null) read.recording.recycleFrameBuffer(copy);
+                    if(!completed) read.recording.completeCapture(-1,null);
+                }
+            }
+        } finally { glBindBuffer(GL_PIXEL_PACK_BUFFER,saved); }
+    }
+
     private static Area fit(Area from,int width,int height) {
         double scale=Math.min((double)width/from.width,(double)height/from.height);
         int w=Math.clamp((int)Math.round(from.width*scale),1,width);
@@ -206,9 +276,14 @@ final class Capture {
         if (clean!=0) glDeleteFramebuffers(clean);
         if (texture!=0) glDeleteTextures(texture);
         if (cleanTexture!=0) glDeleteTextures(cleanTexture);
-        if (pixels!=null) {
-            MemoryUtil.memFree(pixels);
-            pixels=null;
+        for(Read read:pending) {
+            glDeleteSync(read.sync);
+            read.recording.completeCapture(-1,null);
+        }
+        pending.clear();
+        for(int i=0;i<buffers.length;i++){
+            if(buffers[i]!=0) glDeleteBuffers(buffers[i]);
+            buffers[i]=lengths[i]=0;
         }
     }
 

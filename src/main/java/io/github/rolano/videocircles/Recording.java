@@ -29,9 +29,13 @@ final class Recording {
     private final Consumer<String> failed;
     private final Object frameLock = new Object();
     private Frame pending;
+    private int inFlight, latestIndex=-1;
+    private long drainUntil;
+    private boolean framesClosed;
+    private final java.util.ArrayDeque<byte[]> buffers=new java.util.ArrayDeque<>(3);
     private volatile long stopped;
     private volatile Thread worker;
-    int lastCapture = -1;
+    volatile int lastCapture = -1;
 
     private record Frame(int index, byte[] rgb) {}
 
@@ -53,6 +57,7 @@ final class Recording {
     void stop(long now) {
         synchronized (frameLock) {
             if (stopped == 0) stopped = Math.max(start+1,settings.limit?Math.min(start+LIMIT,now):now);
+            drainUntil=System.nanoTime()+350_000_000L;
             frameLock.notifyAll();
         }
     }
@@ -71,10 +76,55 @@ final class Recording {
         return (int)Math.min(settings.limit?60L*settings.fps-1:Integer.MAX_VALUE-1,frames);
     }
 
+    byte[] acquireFrameBuffer() {
+        synchronized (frameLock) {
+            byte[] data=buffers.pollFirst();
+            if (data!=null) return data;
+        }
+        return new byte[size.width()*size.height()*3];
+    }
+
+    void recycleFrameBuffer(byte[] data) {
+        if (data==null) return;
+        synchronized (frameLock) {
+            if (stopped==0 && buffers.size()<3) buffers.addFirst(data);
+        }
+    }
+
+    boolean reserveCapture() {
+        synchronized (frameLock) {
+            if (stopped!=0 || framesClosed) return false;
+            inFlight++;
+            return true;
+        }
+    }
+
+    void completeCapture(int index, byte[] data) {
+        synchronized (frameLock) {
+            inFlight--;
+            if (data!=null) {
+                if (!framesClosed && index>latestIndex && (stopped==0 || index<=frameIndex(stopped-1))) {
+                    queueFrame(index,data);
+                    lastCapture=index;
+                } else recycleFrameBuffer(data);
+            }
+            frameLock.notifyAll();
+        }
+    }
+
+    private void queueFrame(int index,byte[] rgb) {
+        if (pending!=null) recycleFrameBuffer(pending.rgb);
+        latestIndex=index;
+        pending=new Frame(index,rgb);
+    }
+
     void frame(int index, byte[] rgb) {
         synchronized (frameLock) {
-            if (stopped != 0) return;
-            pending = new Frame(index, rgb);
+            if (stopped != 0 || framesClosed || index<=latestIndex) {
+                recycleFrameBuffer(rgb);
+                return;
+            }
+            queueFrame(index,rgb);
             frameLock.notifyAll();
         }
     }
@@ -134,16 +184,25 @@ final class Recording {
                     Frame frame;
                     long end;
                     synchronized (frameLock) {
-                        while (pending==null && stopped==0) frameLock.wait(250);
+                        while (pending==null) {
+                            if (stopped==0) frameLock.wait();
+                            else {
+                                long remaining=drainUntil-System.nanoTime();
+                                if (inFlight==0 || remaining<=0) break;
+                                java.util.concurrent.TimeUnit.NANOSECONDS.timedWait(frameLock,remaining);
+                            }
+                        }
                         frame=pending;
                         pending=null;
-                        end=stopped;
+                        end=stopped!=0 && (inFlight==0 || System.nanoTime()>=drainUntil) ? stopped : 0;
+                        if (end!=0) framesClosed=true;
                     }
                     if (frame!=null) {
                         byte[] fill=last==null?frame.rgb:last;
                         while (count<frame.index) { encoder.video(fill); writeAudio(encoder,audioBlock,++count,false); }
                         encoder.video(frame.rgb);
                         writeAudio(encoder,audioBlock,++count,false);
+                        recycleFrameBuffer(last);
                         last=frame.rgb;
                     }
                     if (end!=0) {
@@ -168,6 +227,11 @@ final class Recording {
             VideoCircles.LOG.error("Video Clips recording failed",e);
             failed.accept("encode");
         } finally {
+            synchronized (frameLock) {
+                framesClosed=true;
+                pending=null;
+                buffers.clear();
+            }
             if (staging!=null) {
                 try (var files=Files.list(staging)) {
                     for (Path f:files.toList()) Files.deleteIfExists(f);

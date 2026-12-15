@@ -189,7 +189,6 @@ public final class VideoCircles implements ClientModInitializer {
         Recording r=active;
         if (r!=null && r.limitReached(now)) { stop(); r=null; }
         boolean editor=mc.screen instanceof PreviewScreen;
-        if (r==null && !editor) return;
         try { CAPTURE.draw(mc,r,settings,now,editor); }
         catch (RuntimeException e) {
             LOG.error("Could not capture video frame",e);

@@ -1,8 +1,15 @@
 package io.github.rolano.videocircles;
 
 import com.mojang.blaze3d.platform.NativeImage;
+import com.mojang.blaze3d.GpuFormat;
+import com.mojang.blaze3d.buffers.GpuBuffer;
+import com.mojang.blaze3d.pipeline.RenderTarget;
+import com.mojang.blaze3d.systems.RenderSystem;
 import java.nio.IntBuffer;
 import java.util.List;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import net.minecraft.client.Minecraft;
@@ -18,7 +25,23 @@ final class Capture {
     private record Area(int x,int y,int width,int height) {}
     private record Preview(long time,NativeImage image) {}
     private final AtomicInteger pending=new AtomicInteger();
+    private final ThreadPoolExecutor frames=new ThreadPoolExecutor(1,1,1,TimeUnit.SECONDS,
+            new ArrayBlockingQueue<>(2),task->{
+                Thread worker=new Thread(task,"Video Clips frame preparation");
+                worker.setDaemon(true);
+                return worker;
+            });
+
+    Capture() {
+        frames.allowCoreThreadTimeOut(true);
+    }
     private final AtomicReference<Preview> incoming=new AtomicReference<>();
+    private static final class Readback {
+        GpuBuffer buffer;
+        boolean busy;
+    }
+
+    private final Readback[] readbacks={new Readback(),new Readback()};
     private Recording lastSource;
     private int lastIndex=-1;
     private long previewDue;
@@ -35,32 +58,123 @@ final class Capture {
         boolean show=editor || preview.preview;
         int idx=active==null?-1:active.frameIndex(now);
         boolean record=active!=null && (active!=lastSource || idx!=lastIndex);
-        boolean updatePreview=show && now>=previewDue;
+        boolean updatePreview=show && now>=previewDue && (active==null || shape.fps<30 || record);
         if (!record && !updatePreview) return;
         var target=mc.gameRenderer.mainRenderTarget();
         if (Math.min(target.width,target.height)<32) return;
+        if (record && !active.reserveCapture()) return;
         if (record) { lastSource=active; lastIndex=idx; }
         if (updatePreview) previewDue=now+33_000_000L;
+        Settings snapshot=active==null?shape.copy():shape;
         pending.incrementAndGet();
         try {
-            Screenshot.takeScreenshot(target,image->{
-                try (image) {
-                    if (closed) return;
-                    Area from=source(image,shape);
-                    if (record) {
-                        byte[] rgb=videoFrame(image,from,active);
-                        active.lastCapture=idx;
-                        active.frame(idx,rgb);
-                    }
-                    if (updatePreview) publishPreview(new Preview(now,previewFrame(image,from,shape)));
-                } catch (RuntimeException e) {
-                    VideoCircles.LOG.warn("Could not read recording frame",e);
-                } finally { pending.decrementAndGet(); }
+            readFrame(target,(image,raw)->{
+                if (image==null) {
+                    complete(record?active:null,idx,null);
+                    return;
+                }
+                try {
+                    frames.execute(()->prepareFrame(image,raw,snapshot,record?active:null,idx,updatePreview,now));
+                } catch (java.util.concurrent.RejectedExecutionException e) {
+                    try (image) { }
+                    finally { complete(record?active:null,idx,null); }
+                }
             });
         } catch (RuntimeException e) {
-            pending.decrementAndGet();
+            complete(record?active:null,idx,null);
             throw e;
         }
+    }
+
+    @FunctionalInterface
+    private interface Downloaded {
+        void accept(NativeImage image,boolean raw);
+    }
+
+    private void readFrame(RenderTarget target,Downloaded done) {
+        var texture=target.getColorTexture();
+        if (texture==null || texture.getFormat()!=GpuFormat.RGBA8_UNORM
+                || java.nio.ByteOrder.nativeOrder()!=java.nio.ByteOrder.LITTLE_ENDIAN) {
+            Screenshot.takeScreenshot(target,image->done.accept(image,false));
+            return;
+        }
+
+        Readback slot=null;
+        for (Readback candidate:readbacks) {
+            if (!candidate.busy) { slot=candidate; break; }
+        }
+        if (slot==null) { done.accept(null,false); return; }
+
+        int width=target.width,height=target.height;
+        long bytes=(long)width*height*4;
+        if (slot.buffer==null || slot.buffer.isClosed() || slot.buffer.size()!=bytes) {
+            if (slot.buffer!=null) slot.buffer.close();
+            slot.buffer=RenderSystem.getDevice().createBuffer(()->"Video Clips readback",
+                    GpuBuffer.USAGE_COPY_DST|GpuBuffer.USAGE_MAP_READ,bytes);
+        }
+
+        Readback owned=slot;
+        GpuBuffer buffer=owned.buffer;
+        Runnable mapped=()->{
+            NativeImage image=null;
+            try {
+                if (!closed) {
+                    try (var view=buffer.map(true,false)) {
+                        image=new NativeImage(width,height,false);
+                        MemoryUtil.memCopy(MemoryUtil.memAddress(view.data()),image.getPointer(),bytes);
+                    }
+                }
+            } catch (RuntimeException e) {
+                if (image!=null) image.close();
+                image=null;
+                VideoCircles.LOG.warn("Could not read the recording framebuffer",e);
+            } finally {
+                owned.busy=false;
+                if (closed) buffer.close();
+            }
+            done.accept(image,true);
+        };
+        owned.busy=true;
+        try {
+            RenderSystem.getDevice().createCommandEncoder().copyTextureToBuffer(texture,buffer,0,mapped,0);
+        } catch (RuntimeException e) {
+            owned.busy=false;
+            buffer.close();
+            owned.buffer=null;
+            throw e;
+        }
+    }
+
+    private static void normalizeReadback(NativeImage image) {
+        int w=image.getWidth(),h=image.getHeight();
+        IntBuffer p=MemoryUtil.memIntBuffer(image.getPointer(),w*h);
+        for (int y=0;y<(h+1)/2;y++) {
+            int top=y*w,bottom=(h-1-y)*w;
+            for (int x=0;x<w;x++) {
+                int a=p.get(top+x),b=p.get(bottom+x);
+                p.put(top+x,b|0xff000000);
+                p.put(bottom+x,a|0xff000000);
+            }
+        }
+    }
+
+    private void prepareFrame(NativeImage image,boolean raw,Settings shape,Recording recording,int index,boolean preview,long now) {
+        byte[] rgb=null;
+        try (image) {
+            if (closed && recording==null) return;
+            if (raw) normalizeReadback(image);
+            Area from=source(image,shape);
+            if (recording!=null) rgb=videoFrame(image,from,recording);
+            if (preview && !closed) publishPreview(new Preview(now,previewFrame(image,from,shape)));
+        } catch (RuntimeException e) {
+            VideoCircles.LOG.warn("Could not prepare recording frame",e);
+        } finally { complete(recording,index,rgb); }
+    }
+
+    private void complete(Recording recording,int index,byte[] rgb) {
+        try {
+            if (recording!=null) recording.completeCapture(index,rgb);
+        } finally { pending.decrementAndGet(); }
     }
 
     private void publishPreview(Preview preview) {
@@ -106,7 +220,8 @@ final class Capture {
     private static byte[] videoFrame(NativeImage image,Area from,Recording recording) {
         int w=recording.size.width(),h=recording.size.height();
         Area fitted=fit(from,w,h);
-        byte[] rgb=new byte[w*h*3];
+        byte[] rgb=recording.acquireFrameBuffer();
+        if (fitted.width!=w || fitted.height!=h) java.util.Arrays.fill(rgb,(byte)0);
         try (NativeImage fit=resized(image,from,fitted.width,fitted.height)) {
             IntBuffer src=MemoryUtil.memIntBuffer(fit.getPointer(),fitted.width*fitted.height);
             for (int y=0;y<fitted.height;y++) {
@@ -119,6 +234,9 @@ final class Capture {
                     rgb[dest++]=(byte)(abgr>>>16);
                 }
             }
+        } catch (RuntimeException e) {
+            recording.recycleFrameBuffer(rgb);
+            throw e;
         }
         applyMask(recording.settings,rgb);
         return rgb;
@@ -195,6 +313,10 @@ final class Capture {
 
     void close() {
         closed=true;
+        frames.shutdown();
+        for (Readback slot:readbacks) {
+            if (!slot.busy && slot.buffer!=null) slot.buffer.close();
+        }
         var p=incoming.getAndSet(null);
         if (p!=null) p.image.close();
         if (previewTexture!=null) previewTexture.close();

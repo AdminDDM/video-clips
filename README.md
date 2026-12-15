@@ -7,17 +7,20 @@ Video Clips records gameplay directly in Minecraft. Start recording with one key
 ## Installation and compatibility
 
 1. Install Fabric Loader and Fabric API for your Minecraft version.
-2. Download the matching JAR from the [dist](dist/) folder and put it in your `mods` folder. If you're updating the mod, remove the old JAR.
+2. Download the matching **1.2** JAR from the table below and put it in your `mods` folder. If you're updating the mod, remove the old JAR.
 3. Press **F8** to open the settings or **X** to start recording.
 
-| Minecraft Java Edition | Java | Download |
+| Minecraft Java Edition | Java | Video Clips 1.2 |
 | --- | --- | --- |
-| 1.21.4 | 21 | [1.21.4](dist/video-clips-1.0-mc1.21.4.jar) |
-| 1.21.7 | 21 | [1.21.7](dist/video-clips-1.0-mc1.21.7.jar) |
-| 1.21.11 | 21 | [1.21.11](dist/video-clips-1.0-mc1.21.11.jar) |
-| 26.1.2 | 25 | [26.1.2](dist/video-clips-1.0-mc26.1.2.jar) |
-| 26.2 and 26.3 | 25 | [26.2 and 26.3](dist/video-clips-1.0-mc26.2-26.3.jar) |
-| 26.4 | 25 | [26.4](dist/video-clips-1.0-mc26.4.jar) |
+| 1.21.4 | 21 | [1.21.4](dist/video-clips-1.2-mc1.21.4.jar) |
+| 1.21.7 | 21 | [1.21.7](dist/video-clips-1.2-mc1.21.7.jar) |
+| 1.21.11 | 21 | [1.21.11](dist/video-clips-1.2-mc1.21.11.jar) |
+| 26.1.2 | 25 | [26.1.2](dist/video-clips-1.2-mc26.1.2.jar) |
+| 26.2 | 25 | [26.2](dist/video-clips-1.2-mc26.2.jar) |
+| 26.3 | 25 | [26.3](dist/video-clips-1.2-mc26.3.jar) |
+| 26.4 | 25 | [26.4](dist/video-clips-1.2-mc26.4.jar) |
+
+[SHA-256 checksums for the 1.2 JARs](dist/SHA256SUMS-1.2.txt).
 
 Video Clips is a client-side mod for Windows and Linux (x86-64). You don't need to install it on the server, and other players don't need it.
 
@@ -44,6 +47,12 @@ Video Clips is a client-side mod for Windows and Linux (x86-64). You don't need 
 You can set the resolution, FPS, and video bitrate manually. In full-screen mode, the resolution setting controls the shorter side of the frame. The settings show the resulting resolution and the estimated file size per minute.
 
 By default, the mod records in full screen at High quality with the game interface included.
+
+### Recording performance
+
+Version 1.2 uses asynchronous frame capture and reuses buffers to reduce work during rendering. On supported capture paths, pixel preparation also runs off the render thread. The quality presets and default settings are unchanged. See the [1.2 changelog](CHANGELOG.md).
+
+The FPS setting is the target for the saved clip, not a minimum for Minecraft's frame rate. Performance depends on your hardware, scene, settings, and other running mods. If a new frame isn't ready in time, the clip repeats the previous frame rather than blocking gameplay.
 
 ## Audio and preview
 
@@ -80,3 +89,7 @@ English, Russian, Spanish (Spain and Latin American variants), Portuguese (Brazi
 | Square | Circle | Pixel circle |
 | --- | --- | --- |
 | [![Square recording in the gallery](screenshots/square-recording.png)](screenshots/square-recording.png) | [![Circular recording in the gallery](screenshots/circle-recording.png)](screenshots/circle-recording.png) | [![Pixel circle recording in the gallery](screenshots/pixel-circle-recording.png)](screenshots/pixel-circle-recording.png) |
+
+## License
+
+See the [Video Clips license](LICENSE). The bundled FFmpeg and OpenH264 components retain their own licenses.
