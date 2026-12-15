@@ -1,3 +1,5 @@
+<img align="right" src="src/main/resources/assets/video_circles/icon.png" width="64" alt="Video Clips mod icon">
+
 # Video Clips
 
 Video Clips records gameplay directly in Minecraft. Start recording with one key and watch your clips in the in-game gallery without leaving the game.
