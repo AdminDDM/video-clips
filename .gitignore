@@ -6,3 +6,8 @@
 /versions/*/.gradle/
 /versions/*/build/
 /versions/*/run/
+
+/qa/26.4.1/cache/
+/qa/26.4.1/run-no-voice/
+/qa/26.4.1/run-voice/
+/qa/26.4.1/res/assets/clipqa/sounds/signal.ogg

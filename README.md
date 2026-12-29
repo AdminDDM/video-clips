@@ -9,10 +9,10 @@ Video Clips records gameplay directly in Minecraft. Start recording with one key
 ## Installation and compatibility
 
 1. Install Fabric Loader and Fabric API for your Minecraft version.
-2. Download the matching **1.2** JAR from the table below and put it in your `mods` folder. If you're updating the mod, remove the old JAR.
+2. Download the matching JAR from the table below and put it in your `mods` folder. If you're updating the mod, remove the old JAR.
 3. Press **F8** to open the settings or **X** to start recording.
 
-| Minecraft Java Edition | Java | Video Clips 1.2 |
+| Minecraft Java Edition | Java | Video Clips |
 | --- | --- | --- |
 | 1.21.4 | 21 | [1.21.4](dist/video-clips-1.2-mc1.21.4.jar) |
 | 1.21.7 | 21 | [1.21.7](dist/video-clips-1.2-mc1.21.7.jar) |
@@ -20,9 +20,12 @@ Video Clips records gameplay directly in Minecraft. Start recording with one key
 | 26.1.2 | 25 | [26.1.2](dist/video-clips-1.2-mc26.1.2.jar) |
 | 26.2 | 25 | [26.2](dist/video-clips-1.2-mc26.2.jar) |
 | 26.3 | 25 | [26.3](dist/video-clips-1.2-mc26.3.jar) |
-| 26.4 | 25 | [26.4](dist/video-clips-1.2-mc26.4.jar) |
+| 26.4 | 25 | [26.4 (1.2)](dist/video-clips-1.2-mc26.4.jar) |
+| 26.4.1 | 25 | [26.4.1 (1.2.1)](dist/video-clips-1.2.1-mc26.4.1.jar) |
 
-[SHA-256 checksums for the 1.2 JARs](dist/SHA256SUMS-1.2.txt).
+[SHA-256 checksums for 1.2](dist/SHA256SUMS-1.2.txt) · [SHA-256 checksum for 1.2.1](dist/SHA256SUMS-1.2.1.txt).
+
+For Minecraft 26.4.1, the 1.2.1 build was verified with Fabric Loader 0.20.1, Fabric API 0.170.1+26.4.1, and optional Simple Voice Chat 2.6.28+26.4.1. See the [gameplay test results](qa/26.4.1/README.md).
 
 Video Clips is a client-side mod for Windows and Linux (x86-64). You don't need to install it on the server, and other players don't need it.
 
@@ -91,6 +94,10 @@ English, Russian, Spanish (Spain and Latin American variants), Portuguese (Brazi
 | Square | Circle | Pixel circle |
 | --- | --- | --- |
 | [![Square recording in the gallery](screenshots/square-recording.png)](screenshots/square-recording.png) | [![Circular recording in the gallery](screenshots/circle-recording.png)](screenshots/circle-recording.png) | [![Pixel circle recording in the gallery](screenshots/pixel-circle-recording.png)](screenshots/pixel-circle-recording.png) |
+
+## Building the 26.4.1 port
+
+With JDK 25, run `./gradlew build` from `versions/26.4.1` (or `gradlew.bat build` on Windows). This port has its own Gradle 9.9 wrapper and uses Fabric Loom 1.20.2; the older version projects keep their existing build tooling. The JAR is written to `versions/26.4.1/build/libs`.
 
 ## License
 

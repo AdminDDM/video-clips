@@ -1,0 +1,66 @@
+name: Video Clips 26.4.1 actual release QA
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - name: Install software graphics and independent media inspector
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libegl1 libegl-mesa0 libgl1-mesa-dri libegl-dev libgl-dev mesa-utils ffmpeg
+      - name: Prepare synthetic non-musical audio signal
+        run: |
+          mkdir -p qa/26.4.1/res/assets/clipqa/sounds
+          ffmpeg -v error -f lavfi -i 'sine=frequency=440:sample_rate=48000:duration=1' -c:a libvorbis qa/26.4.1/res/assets/clipqa/sounds/signal.ogg
+      - name: Build unmodified release JAR and separate QA fixture
+        working-directory: versions/26.4.1
+        run: |
+          printf "\napply from: '../../qa/26.4.1/build-fixture.gradle'\n" >> build.gradle
+          bash ./gradlew --no-daemon build videoQaJar
+          sha256sum build/libs/video-clips-1.2.1-mc26.4.1.jar
+      - name: Record and play actual clips, without Voice Chat
+        run: |
+          set -o pipefail
+          env SDL_VIDEODRIVER=offscreen EGL_PLATFORM=surfaceless ALSOFT_DRIVERS=null LIBGL_ALWAYS_SOFTWARE=true python3 qa/26.4.1/launch.py 2>&1 | tee qa-no-voice.log
+          grep -F 'CLIP-QA: ALL_CASES_PASS' qa-no-voice.log
+          ! grep -F 'CLIP-QA: FAIL' qa-no-voice.log
+      - name: Check optional Voice Chat installed, without microphone or peers
+        run: |
+          set -o pipefail
+          env SDL_VIDEODRIVER=offscreen EGL_PLATFORM=surfaceless ALSOFT_DRIVERS=null LIBGL_ALWAYS_SOFTWARE=true python3 qa/26.4.1/launch.py voice 2>&1 | tee qa-voice.log
+          grep -F 'CLIP-QA: VOICECHAT_CASE_PASS' qa-voice.log
+          ! grep -F 'CLIP-QA: FAIL' qa-voice.log
+      - name: Inspect independently encoded media streams
+        run: |
+          set -o pipefail
+          python3 qa/26.4.1/validate.py | tee qa-ffprobe.log
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: video-clips-26.4.1-verified
+          path: |
+            versions/26.4.1/build/libs/video-clips-1.2.1-mc26.4.1.jar
+            qa-no-voice.log
+            qa-voice.log
+            qa-ffprobe.log
+            qa/26.4.1/run-no-voice/qa-recordings.txt
+            qa/26.4.1/run-voice/qa-recordings.txt
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: video-clips-26.4.1-qa-logs
+          path: |
+            qa-no-voice.log
+            qa-voice.log
+            qa-ffprobe.log
+          if-no-files-found: ignore

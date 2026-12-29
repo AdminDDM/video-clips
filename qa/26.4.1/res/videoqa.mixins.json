@@ -1,0 +1,1 @@
+{"required":true,"package":"io.github.rolano.videocircles.qa.mixin","compatibilityLevel":"JAVA_25","client":["VideoQaMixin"],"injectors":{"defaultRequire":1}}
