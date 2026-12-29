@@ -1,0 +1,23 @@
+name: Video Clips 26.4.1 build
+on:
+  push:
+    branches: [qa/video-clips-26.4.1]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - run: bash ./gradlew --no-daemon -p versions/26.4.1 build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: video-clips-26.4.1
+          path: versions/26.4.1/build/libs/video-clips-1.2.1-mc26.4.1.jar
+          if-no-files-found: error
