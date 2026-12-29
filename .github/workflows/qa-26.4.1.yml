@@ -15,7 +15,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
-      - run: bash ./gradlew --no-daemon -p versions/26.4.1 build
+      - run: cd versions/26.4.1 && bash ./gradlew --no-daemon build
       - uses: actions/upload-artifact@v4
         with:
           name: video-clips-26.4.1
