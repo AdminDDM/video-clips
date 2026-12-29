@@ -64,7 +64,7 @@ public final class VideoQa {
     }
     private static void key(Minecraft mc,int code) throws Exception{
         Object handler=field(mc,"keyboardHandler");
-        KeyEvent e=new KeyEvent(code,0,0);
+        KeyEvent e=new KeyEvent(code,0,0,false);
         method(handler,"keyPress",mc.getWindow().handle(),InputConstants.PRESS,e);
         method(handler,"keyPress",mc.getWindow().handle(),InputConstants.RELEASE,e);
     }
@@ -186,7 +186,7 @@ public final class VideoQa {
         }
     }
     private static void tone(Minecraft mc) {
-        mc.getSoundManager().play(SimpleSoundInstance.forUI(SoundEvent.createVariableRangeEvent(Identifier.fromNamespaceAndPath("clipqa","signal")),1.0F,1.0F));
+        mc.getSoundManager().play(SimpleSoundInstance.forUI(net.minecraft.core.Holder.direct(SoundEvent.createVariableRangeEvent(Identifier.fromNamespaceAndPath("clipqa","signal"))),1.0F,1.0F));
     }
 
     public static void tick(Minecraft mc) {
@@ -204,7 +204,7 @@ public final class VideoQa {
                 }
               }
               case 1 -> {
-                if(mc.player==null||mc.level==null)return;
+                if(mc.player==null||mc.level==null||mc.gui.screen()!=null||mc.gui.overlay()!=null)return;
                 if(stepTicks<40)return;
                 yaw=mc.player.getYRot();pitch=mc.player.getXRot();
                 require(NativeEncoder.supported(),"native encoder not supported");
