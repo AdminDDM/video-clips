@@ -79,16 +79,16 @@ public final class VideoQa {
     }
     private static MouseButtonEvent mouse(double x,double y) throws Exception {
         for(Constructor<?> c:MouseButtonEvent.class.getConstructors()){
-            Object[] args=new Object[c.getParameterCount()];int d=0;
+            Object[] args=new Object[c.getParameterCount()];int d=0,ints=0;int left=InputConstants.getKey("key.mouse.left").getValue();
             for(int i=0;i<args.length;i++){
                 Class<?> t=c.getParameterTypes()[i];
                 if(t==double.class)args[i]=d++==0?x:y;
-                else if(t==int.class)args[i]=0;
+                else if(t==int.class)args[i]=ints++==0?left:0;
                 else if(t==boolean.class)args[i]=false;
                 else{
                     Constructor<?> child=t.getDeclaredConstructors()[0];child.setAccessible(true);
                     Object[] values=new Object[child.getParameterCount()];
-                    Arrays.fill(values,0);
+                    int k=0;for(int z=0;z<values.length;z++){Class<?> ct=child.getParameterTypes()[z];values[z]=ct==int.class?(k++==0?left:0):ct==boolean.class?false:null;}
                     args[i]=child.newInstance(values);
                 }
             }
@@ -234,7 +234,7 @@ public final class VideoQa {
                 s.x=1;s.y=0;s.scale=.26;
                 var box=s.previewBounds(w,h,VideoCircles.previewAspect(mc));
                 double px=box.x()+box.width()/2.0,py=box.y()+box.height()/2.0;
-                require(preview.mouseClicked(mouse(px,py),false),"preview drag press");
+                var event=mouse(px,py);log("preview mouse button="+event.button()+" expected="+InputConstants.getKey("key.mouse.left").getValue()+" at="+event.x()+","+event.y()+" box="+box);require(preview.mouseClicked(event,false),"preview drag press");
                 preview.mouseDragged(mouse(px-40,py+30),-40,30);
                 preview.mouseReleased(mouse(px-40,py+30));
                 require(s.x<1&&s.y>0,"preview drag did not update position");
