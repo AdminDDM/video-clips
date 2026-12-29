@@ -310,7 +310,9 @@ public final class VideoQa {
                 if(shots()!=shotCount+1)return;
                 Path shotDir=FabricLoader.getInstance().getGameDir().resolve("screenshots");
                 Path latest;try(var f=Files.list(shotDir)){latest=f.filter(p->p.getFileName().toString().startsWith("Video_")).max(Comparator.comparing(p->p.toFile().lastModified())).orElseThrow();}
+                if(Files.size(latest)<32)return;
                 try(var stream=Files.newInputStream(latest);NativeImage img=NativeImage.read(stream)){require(img.getWidth()>1&&img.getHeight()>1,"saved PNG invalid");}
+                catch(java.io.IOException pending){return;}
                 int old=(int)field(gallery,"index");press(buttonField(gallery,"nextVideo"));require((int)field(gallery,"index")!=old,"next clip didn't navigate");press(buttonField(gallery,"previousVideo"));require((int)field(gallery,"index")==old,"previous clip didn't navigate");
                 log("GALLERY_PLAYBACK_PASS play pause seek PNG next previous legacy");
                 @SuppressWarnings("unchecked") List<Path> list=(List<Path>)field(gallery,"videos");
