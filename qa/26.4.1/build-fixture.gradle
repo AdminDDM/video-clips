@@ -1,0 +1,20 @@
+// Applied to the 26.4.1 port by CI only, after building the release independently.
+def qaRoot = file('../../qa/26.4.1')
+def qaClasses = layout.buildDirectory.dir('qa-classes')
+tasks.register('compileVideoQa', JavaCompile) {
+    dependsOn tasks.named('jar')
+    source fileTree(new File(qaRoot, 'src')) { include '**/*.java' }
+    classpath = sourceSets.main.compileClasspath + files(tasks.named('jar').flatMap { it.archiveFile })
+    destinationDirectory = qaClasses
+    javaCompiler = javaToolchains.compilerFor { languageVersion = JavaLanguageVersion.of(25) }
+    options.release = 25
+    options.encoding = 'UTF-8'
+    options.compilerArgs.add '-proc:none'
+}
+tasks.register('videoQaJar', Jar) {
+    dependsOn tasks.named('compileVideoQa')
+    archiveFileName = 'video-clips-qa.jar'
+    destinationDirectory = layout.buildDirectory.dir('qa')
+    from qaClasses
+    from(new File(qaRoot, 'res'))
+}

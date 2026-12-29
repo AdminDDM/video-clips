@@ -1,0 +1,1 @@
+{"schemaVersion":1,"id":"video_clips_qa","version":"1.0","name":"Video Clips QA fixture","environment":"client","mixins":["videoqa.mixins.json"],"depends":{"video_circles":"1.2.1","minecraft":"26.4.1"}}
